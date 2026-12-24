@@ -48,7 +48,22 @@ index 9ee20c6..940a30f 100644
      && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /tmp/postgresql.asc \
      && gpg --dearmor -o /etc/apt/keyrings/postgresql.gpg /tmp/postgresql.asc \
      && rm -f /tmp/postgresql.asc \
-@@ -225,13 +226,17 @@ RUN set -eu; \
+@@ -214,7 +215,13 @@ RUN set -eu; \
+     && /opt/dify-agent/.venv/bin/python -c 'import dify_agent.server.app; import shellctl.client; from importlib.metadata import version; assert version("graphon") == "0.5.2"' \
+     && /app/api/.venv/bin/python -c 'import sys; assert sys.prefix == "/app/api/.venv", sys.prefix' \
+     && /opt/dify-agent/.venv/bin/python -c 'import sys; assert sys.prefix == "/opt/dify-agent/.venv", sys.prefix' \
+-    && /usr/local/bin/shellctl serve --help >/dev/null \
++    && shellctl_help=/tmp/shellctl-help.txt \
++    && { /usr/local/bin/shellctl serve --help >"$shellctl_help" 2>&1 || { \
++         test "$?" -eq 1 && grep -Fxq 'shellctl: flag: help requested' "$shellctl_help"; \
++       }; } \
++    && grep -Eq '^[[:space:]]+-listen string$' "$shellctl_help" \
++    && grep -Eq '^[[:space:]]+-state-dir string$' "$shellctl_help" \
++    && rm -f "$shellctl_help" \
+     && /usr/local/bin/dify-agent --help >/dev/null \
+     && test -x /usr/local/bin/shellctl-runner \
+     && test -x /usr/local/bin/shellctl-sanitize-pty \
+@@ -225,13 +232,17 @@ RUN set -eu; \
           cat "${api_pip_check}"; \
         else \
           cat "${api_pip_check}"; \
