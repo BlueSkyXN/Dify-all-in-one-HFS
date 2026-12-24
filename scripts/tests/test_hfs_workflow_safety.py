@@ -134,10 +134,17 @@ class OfficialProducerWorkflowSafetyTests(unittest.TestCase):
             "overlay must not add the fork-specific exact pip-check count",
         )
 
-    def test_consumer_base_matches_official_python_and_uv(self) -> None:
+    def test_consumer_base_matches_official_python_uv_and_node(self) -> None:
         dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("ARG BASE_IMAGE_REF=python:3.13-slim-bookworm", dockerfile)
         self.assertIn("ARG UV_VERSION=0.13.4", dockerfile)
+        self.assertIn("deb.nodesource.com/node_24.x", dockerfile)
+        self.assertIn("deb.nodesource.com/node_24.x", OFFICIAL_OVERLAY_PATCH.read_text())
+
+    def test_discovery_endpoints_route_to_the_api(self) -> None:
+        nginx = (REPO_ROOT / "docker/nginx.conf").read_text(encoding="utf-8")
+        for endpoint in ("oauth-protected-resource", "oauth-authorization-server"):
+            self.assertRegex(nginx, rf"location /\.well-known/{endpoint} \{{\s+proxy_pass http://127\.0\.0\.1:5001;")
 
     def test_official_producer_validates_before_creating_release(self) -> None:
         package = self.official.index("Package and execute the complete consumer contract")

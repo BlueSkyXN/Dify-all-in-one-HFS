@@ -33,8 +33,8 @@ env:
   OFFICIAL_SOURCE_REPOSITORY_SLUG: langgenius/dify
   CONTRACT_REF: ${{ inputs.contract_ref }}
   LEGACY_BUILD_COMMIT: 1d5ce9343ec09f5d95a837816e312bc0256a1ebc
-  # linux/amd64 child digest for upstream's 0.6.10-local multi-arch tag.
-  PLUGIN_DAEMON_IMAGE_REF: langgenius/dify-plugin-daemon@sha256:0b8f1f1e766826352d868aaf8c9eeeee8e37a3a3b023044ed8ab0d145f853cdf
+  # 0.6.17-local (linux/amd64), langgenius/dify-plugin-daemon run 48218221371.
+  PLUGIN_DAEMON_IMAGE_REF: langgenius/dify-plugin-daemon@sha256:31f484dc4d97e51497c24e087926d6c0fb540fb33b20e76d2ab7de89c9cb4cf3
   MAX_ARCHIVE_BYTES: '4294967296'
 
 jobs:
@@ -279,7 +279,7 @@ jobs:
             corpora/stopwords; do
             resource_root="$runtime_root/usr/local/share/nltk_data/$resource"
             test -d "$resource_root"
-            find "$resource_root" -type f -print -quit | grep -q .
+            test -n "$(find "$resource_root" -type f -print -quit)"
           done
           echo "RUNTIME_ROOT=$runtime_root" >> "$GITHUB_ENV"
 

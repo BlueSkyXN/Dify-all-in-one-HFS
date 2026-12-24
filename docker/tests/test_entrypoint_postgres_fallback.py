@@ -1,3 +1,5 @@
+import gzip
+import hashlib
 import os
 import subprocess
 import tempfile
@@ -22,6 +24,78 @@ def run_entrypoint_function(script: str, *, env: dict[str, str]) -> subprocess.C
 
 
 class PostgresRuntimeFallbackTests(unittest.TestCase):
+    def test_explicit_restore_skips_stale_cluster_only_with_persistent_backups(self):
+        script = textwrap.dedent("""
+            postgres_on_bucket_path() { return 0; }
+            persist_mounted() { test "$MOUNTED" = yes; }
+            switch_postgres_to_runtime_fallback() { echo switched; }
+            prepare_postgres_backup_restore
+        """)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            env = dict(os.environ, POSTGRES_BACKUP_DIR=tmpdir, POSTGRES_BACKUP_ENABLED="auto",
+                       POSTGRES_BUCKET_FAILURE_MODE="restore-from-backup", MOUNTED="yes")
+            for missing in ("latest.sql.gz", "latest.sha256"):
+                with self.subTest(missing=missing):
+                    result = run_entrypoint_function(script, env=env)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn("switched", result.stdout)
+                    (root / missing).write_bytes(b"present")
+            for override in ({"MOUNTED": "no"}, {"POSTGRES_BACKUP_ENABLED": "false"}):
+                with self.subTest(override=override):
+                    result = run_entrypoint_function(script, env={**env, **override})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn("switched", result.stdout)
+            result = run_entrypoint_function(script, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "switched")
+            for mode in ("exit", "fallback-to-runtime"):
+                result = run_entrypoint_function(script, env={**env, "POSTGRES_BUCKET_FAILURE_MODE": mode})
+                self.assertEqual(result.returncode, 0)
+                self.assertNotIn("switched", result.stdout)
+
+    def test_explicit_restore_validates_dump_and_both_databases(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            # Redirect the container log to the test directory. No real database is opened.
+            entrypoint = root / "entrypoint.sh"
+            entrypoint.write_text(ENTRYPOINT.read_text().replace("/data/logs", tmpdir))
+            script = textwrap.dedent("""
+                source "$POSTGRES_BACKUP_DIR/entrypoint.sh"
+                source_runtime_env() { :; }
+                postgres_on_bucket_path() { return 1; }
+                psql() {
+                  case "$*" in
+                    *public.dify_setups*) test "$SETUP" = yes && echo 1 ;;
+                    *public.plugin_installations*) test "$PLUGINS" = yes ;;
+                    *"-d postgres "*) cat > "$POSTGRES_BACKUP_DIR/import.sql" ;;
+                    *) return 1 ;;
+                  esac
+                }
+                restore_postgres_backup_if_needed
+            """)
+            env = dict(os.environ, POSTGRES_BACKUP_DIR=tmpdir, DB_PORT="5432", DB_DATABASE="dify",
+                       DB_PLUGIN_DATABASE="dify_plugin", POSTGRES_BUCKET_FAILURE_MODE="restore-from-backup",
+                       SETUP="yes", PLUGINS="yes")
+            dump = gzip.compress(b"SELECT 1;\n")
+            (root / "latest.sql.gz").write_bytes(dump)
+            checksum = root / "latest.sha256"
+            for value in (None, "0" * 64):
+                if value:
+                    checksum.write_text(value)
+                result = run_entrypoint_function(script, env=env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((root / "import.sql").exists())
+            checksum.write_text(hashlib.sha256(dump).hexdigest())
+            for key in ("SETUP", "PLUGINS"):
+                with self.subTest(missing=key):
+                    result = run_entrypoint_function(script, env={**env, key: "no"})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("initialized Dify workspace", result.stdout)
+            result = run_entrypoint_function(script, env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((root / "import.sql").read_text(), "SELECT 1;\n")
+
     def test_recreates_stale_runtime_postgres_without_touching_persist(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
