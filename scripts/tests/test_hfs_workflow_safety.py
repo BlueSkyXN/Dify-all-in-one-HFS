@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -145,6 +147,31 @@ class OfficialProducerWorkflowSafetyTests(unittest.TestCase):
         nginx = (REPO_ROOT / "docker/nginx.conf").read_text(encoding="utf-8")
         for endpoint in ("oauth-protected-resource", "oauth-authorization-server"):
             self.assertRegex(nginx, rf"location /\.well-known/{endpoint} \{{\s+proxy_pass http://127\.0\.0\.1:5001;")
+
+    def test_shellctl_probe_accepts_only_supported_help_responses(self) -> None:
+        patch = OFFICIAL_OVERLAY_PATCH.read_text(encoding="utf-8")
+        lines = patch[patch.index("+    && shellctl_help="):].splitlines()
+        end = lines.index('+    && rm -f "$shellctl_help" \\')
+        probe = "true " + "\n".join(line[1:] for line in lines[:end + 1]) + "\n    && true"
+        # Go flag.ExitOnError exits 0 for help. Since 1.21, the CLI reports ErrHelp as exit 1.
+        flags = "Usage of serve:\n  -listen string\n  -state-dir string\n"
+        help_error = "shellctl: flag: help requested\n"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            probe = probe.replace("/usr/local/bin/shellctl", "shellctl").replace("/tmp/shellctl-help.txt", "help.txt")
+            for status, output, expected in (
+                (0, flags, True),
+                (1, flags + help_error, True),
+                (1, flags + "unexpected failure\n", False),
+                (2, flags + help_error, False),
+                (1, help_error, False),
+                (0, "  -listen string\n", False),
+            ):
+                with self.subTest(status=status, output=output):
+                    result = subprocess.run(
+                        ["sh", "-c", 'set -eu; shellctl() { printf "%s" "$OUTPUT" >&2; return "$STATUS"; }\n' + probe],
+                        cwd=tmpdir, env={"OUTPUT": output, "STATUS": str(status)}, capture_output=True,
+                    )
+                    self.assertEqual(result.returncode == 0, expected, result.stderr)
 
     def test_official_producer_validates_before_creating_release(self) -> None:
         package = self.official.index("Package and execute the complete consumer contract")
