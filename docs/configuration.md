@@ -89,6 +89,7 @@ PUBLIC_URL
 CONSOLE_WEB_URL
 CONSOLE_API_URL
 SERVER_CONSOLE_API_URL
+SERVICE_API_URL
 APP_WEB_URL
 APP_API_URL
 FILES_URL
@@ -289,7 +290,7 @@ HF_HOME/HF_HUB_CACHE           -> /tmp/dify-aio/hf-cache(/hub)
 | `CONSOLE_WEB_URL` | `${PUBLIC_URL}` | Console Web URL |
 | `CONSOLE_API_URL` | `${PUBLIC_URL}` | Console API URL |
 | `SERVER_CONSOLE_API_URL` | `http://127.0.0.1:5001` | Dify Web SSR 的同容器 API origin；显式环境变量仍可覆盖 |
-| `SERVICE_API_URL` | `http://127.0.0.1:5001` | 容器内服务 API URL |
+| `SERVICE_API_URL` | `${PUBLIC_URL}` | 对外服务 API 地址。知识库 MCP 客户端通过它发现资源、OAuth 签发方和令牌端点。 |
 | `APP_WEB_URL` | `${PUBLIC_URL}` | App Web URL |
 | `APP_API_URL` | `${PUBLIC_URL}` | App API URL |
 | `FILES_URL` | `${PUBLIC_URL}` | 文件外部访问 URL |
