@@ -248,7 +248,7 @@ formal clean profile 同时登记 `CODE_EXECUTION_API_KEY` 和 `SANDBOX_API_KEY`
 | `RUNTIME_ROOT` | `/tmp/dify-aio` | 日志、run、cache、Redis 默认 scratch 根目录 |
 | `REDIS_PERSISTENCE` | `false` | `true` 时 `/data/redis` 映射到 `/persist/redis`；默认放 `/tmp` 节省 bucket |
 | `PLUGIN_CWD_PERSISTENCE` | `false` | `true` 时插件工作目录 `cwd` 也持久化；默认只持久化已安装插件和 assets |
-| `POSTGRES_BUCKET_FAILURE_MODE` | `fallback-to-runtime` | `/persist/postgres` 启动失败时重建并切到 fresh `${RUNTIME_ROOT}/postgres`；设为 `exit` 可强制失败并只保留诊断日志 |
+| `POSTGRES_BUCKET_FAILURE_MODE` | `fallback-to-runtime` | 默认先启动 `/persist/postgres`，失败时切到 `${RUNTIME_ROOT}/postgres`。`exit` 在启动失败时退出。`restore-from-backup` 跳过桶中的数据库目录，每次启动都从备份恢复。 |
 | `POSTGRES_BACKUP_ENABLED` | `auto` | bucket-lite 启用时自动启动 `pg_dumpall` 备份；可设 `true`/`false` |
 | `POSTGRES_BACKUP_DIR` | `${PERSIST_ROOT}/postgres-backups` | `latest.sql.gz` 和时间戳写入目录 |
 | `POSTGRES_BACKUP_INTERVAL_SECONDS` | `60` | 周期备份间隔，最小有效值 60 秒 |
@@ -276,6 +276,8 @@ HF_HOME/HF_HUB_CACHE           -> /tmp/dify-aio/hf-cache(/hub)
 ```
 
 `/persist/postgres` 会先作为 live PostgreSQL data directory 实测。启动已有 PGDATA 前会补建 object storage 可能丢失的 PostgreSQL 空目录；`/persist/postgres-backups/` 会保留 timestamped `YYYYmmddTHHMMSSZ.sql.gz` dump，并更新普通文件 `latest.sql.gz`、`latest.created_at` 和 `latest.sha256`。默认 `tiered` 保留策略约等于：15 分钟内每分钟保留、2 小时内每 5 分钟保留、24 小时内每小时保留、7 天内每天保留，并受 `POSTGRES_BACKUP_RETAIN_COUNT` 上限约束；每次成功备份后才会清理旧备份。默认失败策略是 `fallback-to-runtime`：bucket PGDATA 起不来时，容器先确认旧 PostgreSQL 进程已停止，再只删除并重建 `${RUNTIME_ROOT}/postgres` scratch，绝不删除 `/persist/postgres`；随后在 dump 通过 `latest.sha256`、gzip 和非空校验后恢复。旧实例没有 `latest.sha256` 时会打印 warning 并只走 gzip/非空校验。恢复点最多只新到最近一次成功 dump，因此可能丢失之后已提交但尚未备份的事务。
+
+重建已有实例时，如果确认桶内的 PGDATA 已过时，且最新备份包含已初始化的 Dify 和插件数据库，可显式设置 `POSTGRES_BUCKET_FAILURE_MODE=restore-from-backup`。此模式要求挂载持久化桶、开启定期备份并提供 `latest.sql.gz` 和 `latest.sha256`。每次启动都在临时目录恢复，校验安装记录和插件表后再迁移。缺少备份或恢复失败会中止启动。重启前请确认最近一次备份已包含需要保留的写入。
 
 如果设置 `PLUGIN_CWD_PERSISTENCE=true`，`/data/plugin_daemon/cwd` 会改为映射到 `/persist/plugin_daemon/cwd`。
 

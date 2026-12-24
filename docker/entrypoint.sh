@@ -606,11 +606,11 @@ postgres_bucket_fallback_enabled() {
     fallback-to-runtime|runtime|fallback)
       return 0
       ;;
-    exit|fail|disabled|false|FALSE|0)
+    exit|fail|disabled|false|FALSE|0|restore-from-backup)
       return 1
       ;;
     *)
-      log "Invalid POSTGRES_BUCKET_FAILURE_MODE=${POSTGRES_BUCKET_FAILURE_MODE}. Use fallback-to-runtime or exit."
+      log "Invalid POSTGRES_BUCKET_FAILURE_MODE=${POSTGRES_BUCKET_FAILURE_MODE}. Use fallback-to-runtime, exit or restore-from-backup."
       exit 1
       ;;
   esac
@@ -717,14 +717,37 @@ find_timestamped_backup_for_sha() {
   return 1
 }
 
+prepare_postgres_backup_restore() {
+  [ "${POSTGRES_BUCKET_FAILURE_MODE:-}" = restore-from-backup ] || return 0
+  if ! postgres_on_bucket_path || ! persist_mounted; then
+    log "restore-from-backup requires a mounted persistence bucket."
+    return 1
+  fi
+  if [ "${POSTGRES_BACKUP_ENABLED:-auto}" != auto ] && ! is_true "$POSTGRES_BACKUP_ENABLED"; then
+    log "Enable periodic PostgreSQL backups before using restore-from-backup."
+    return 1
+  fi
+  if [ ! -s "$POSTGRES_BACKUP_DIR/latest.sql.gz" ] || [ ! -s "$POSTGRES_BACKUP_DIR/latest.sha256" ]; then
+    log "restore-from-backup requires latest.sql.gz and latest.sha256."
+    return 1
+  fi
+  # The bucket can still hold an older, bootable cluster from a previous run.
+  # Restore into scratch before PostgreSQL ever opens that cluster.
+  switch_postgres_to_runtime_fallback
+}
+
 restore_postgres_backup_if_needed() {
   source_runtime_env
   local backup="${POSTGRES_BACKUP_DIR}/latest.sql.gz"
-  if [ ! -s "$backup" ]; then
-    return
-  fi
-  if psql -h /data/run/postgresql -p "$DB_PORT" -U user -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='${DB_DATABASE}'" | grep -q 1; then
-    return
+  if [ "${POSTGRES_BUCKET_FAILURE_MODE:-}" = restore-from-backup ]; then
+    if [ ! -s "$backup" ] || postgres_on_bucket_path; then
+      log "Cannot restore without a verified dump and a fresh runtime database."
+      return 1
+    fi
+  elif [ ! -s "$backup" ]; then
+    return 0
+  elif psql -h /data/run/postgresql -p "$DB_PORT" -U user -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='${DB_DATABASE}'" | grep -q 1; then
+    return 0
   fi
 
   local sha_file="${POSTGRES_BACKUP_DIR}/latest.sha256"
@@ -742,6 +765,9 @@ restore_postgres_backup_if_needed() {
         exit 1
       fi
     fi
+  elif [ "${POSTGRES_BUCKET_FAILURE_MODE:-}" = restore-from-backup ]; then
+    log "Cannot verify the PostgreSQL backup without latest.sha256."
+    return 1
   else
     warn "PostgreSQL dump ${backup} has no latest.sha256; treating it as a legacy backup and continuing with gzip validation."
   fi
@@ -761,9 +787,18 @@ restore_postgres_backup_if_needed() {
   if ! gzip -dc "$backup" \
     | sed -E '/^(CREATE|ALTER) ROLE "user"/d' \
     | psql -h /data/run/postgresql -p "$DB_PORT" -U user -d postgres -v ON_ERROR_STOP=1 >/data/logs/postgres-restore.log 2>&1; then
-    log "PostgreSQL dump restore failed. Last postgres-restore.log lines:"
-    tail -n 120 /data/logs/postgres-restore.log || true
+    log "PostgreSQL dump restore failed. Check /data/logs/postgres-restore.log."
     exit 1
+  fi
+  if [ "${POSTGRES_BUCKET_FAILURE_MODE:-}" = restore-from-backup ]; then
+    if ! psql -h /data/run/postgresql -p "$DB_PORT" -U user -d "$DB_DATABASE" -v ON_ERROR_STOP=1 \
+        -tAc 'SELECT 1 FROM public.dify_setups WHERE EXISTS (SELECT 1 FROM public.accounts) LIMIT 1' | grep -qx 1 \
+      || ! psql -h /data/run/postgresql -p "$DB_PORT" -U user -d "$DB_PLUGIN_DATABASE" -v ON_ERROR_STOP=1 \
+        -tAc 'SELECT 1 FROM public.plugin_installations LIMIT 1' >/dev/null; then
+      log "The dump must contain an initialized Dify workspace and its plugin database."
+      return 1
+    fi
+    log "Verified the restored Dify installation and plugin database."
   fi
 }
 
@@ -819,6 +854,7 @@ init_postgres() {
   validate_ident DB_DATABASE "$DB_DATABASE"
   validate_ident DB_PLUGIN_DATABASE "$DB_PLUGIN_DATABASE"
 
+  prepare_postgres_backup_restore
   if [ ! -s /data/postgres/PG_VERSION ]; then
     clear_uninitialized_postgres_runtime_files
     log "Initializing PostgreSQL data directory at /data/postgres"
